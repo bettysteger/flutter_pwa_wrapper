@@ -47,6 +47,10 @@ Notification.requestPermission()
 ```
 
 
+### WordPress
+
+For WordPress sites there is a plugin in [`wordpress/`](wordpress/README.md). It adds the JavaScript above for you, stores the push tokens and sends notifications, for example for every new post.
+
 ## Development
 
 ### Run 

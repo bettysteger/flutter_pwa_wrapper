@@ -62,9 +62,7 @@ class _MyHomePageState extends State<MyHomePage> {
         if(SETTINGS.shouldAskForPushPermission) {
           await pnm.requestPermission();
         }
-        final pushToken = await pnm.getToken();
-        final script = "setPushToken(\"$pushToken\")";
-        webviewController.runJavaScript(script);
+        pnm.sendTokenToPage(await pnm.getToken());
       }
     }
 
