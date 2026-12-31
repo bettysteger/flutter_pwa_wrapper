@@ -210,16 +210,20 @@ class FPW_Tokens {
 	 * @param int      $after_id Last row id that was already handled.
 	 * @param int      $limit    Number of rows.
 	 * @param int|null $user_id  Only the devices of this user, or all devices when null.
-	 * @return object[] Rows with `id` and `token`.
+	 * @return object[]|null Rows with `id` and `token`. Null when the query failed.
 	 */
 	public static function get_batch( $after_id, $limit, $user_id = null ) {
 		global $wpdb;
 		$table = self::table();
 		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 		if ( null === $user_id ) {
-			return $wpdb->get_results( $wpdb->prepare( "SELECT id, token FROM $table WHERE id > %d ORDER BY id ASC LIMIT %d", $after_id, $limit ) );
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, token FROM $table WHERE id > %d ORDER BY id ASC LIMIT %d", $after_id, $limit ) );
+		} else {
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, token FROM $table WHERE id > %d AND user_id = %d ORDER BY id ASC LIMIT %d", $after_id, $user_id, $limit ) );
 		}
-		return $wpdb->get_results( $wpdb->prepare( "SELECT id, token FROM $table WHERE id > %d AND user_id = %d ORDER BY id ASC LIMIT %d", $after_id, $user_id, $limit ) );
 		// phpcs:enable
+
+		// A failed query also gives an empty list, which must not read as "no more devices".
+		return '' === $wpdb->last_error && is_array( $rows ) ? $rows : null;
 	}
 }

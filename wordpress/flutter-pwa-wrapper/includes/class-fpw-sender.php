@@ -155,16 +155,14 @@ class FPW_Sender {
 		if ( ! self::enqueue( $job ) ) {
 			return null;
 		}
-		self::process_queue( $job['id'], $seconds );
+		$processed = self::process_queue( $job['id'], $seconds );
 
-		$stored = get_option( self::JOB_PREFIX . $job['id'] );
-		if ( is_array( $stored ) ) {
-			$stored['finished'] = false;
-			return $stored;
+		// Not started, because another request is sending: it stays queued as it is.
+		if ( null === $processed ) {
+			$job['finished'] = false;
+			return $job;
 		}
-		$job             = array_merge( $job, (array) get_option( self::RESULT_OPTION, array() ) );
-		$job['finished'] = true;
-		return $job;
+		return $processed;
 	}
 
 	public static function pending_jobs() {
@@ -216,6 +214,7 @@ class FPW_Sender {
 	 *
 	 * @param string|null $only_id Work on this job only.
 	 * @param int         $seconds How long to send.
+	 * @return array|null The job that was worked on, with `finished` set. Null when none was.
 	 */
 	public static function process_queue( $only_id = null, $seconds = 20 ) {
 		// WP-Cron has already removed the event that started this run. Book the next
@@ -223,24 +222,29 @@ class FPW_Sender {
 		self::schedule( MINUTE_IN_SECONDS );
 
 		if ( ! self::lock() ) {
-			return;
+			return null;
 		}
 
+		$processed = null;
 		foreach ( self::jobs() as $name => $job ) {
 			// A job that was told to wait must not hold up the ones behind it.
 			if ( (int) $job['not_before'] > time() || ( $only_id && $only_id !== $job['id'] ) ) {
 				continue;
 			}
-			if ( self::run( $job, microtime( true ) + $seconds ) ) {
+			$finished = self::run( $job, microtime( true ) + $seconds );
+			if ( $finished ) {
 				delete_option( $name );
 			} else {
 				self::save_job( $job );
 			}
+			$processed             = $job;
+			$processed['finished'] = $finished;
 			break;
 		}
 
 		WP_Upgrader::release_lock( self::LOCK );
 		self::schedule_next();
+		return $processed;
 	}
 
 	/**
@@ -256,6 +260,17 @@ class FPW_Sender {
 
 		do {
 			$rows = FPW_Tokens::get_batch( $job['last_id'], self::BATCH, $job['user_id'] );
+
+			if ( null === $rows ) {
+				// The device list could not be read: stay at this position and try again later.
+				$job['error'] = __( 'The device list could not be read from the database.', 'flutter-pwa-wrapper' );
+				$job['retries']++;
+				if ( $job['retries'] > self::MAX_RETRIES ) {
+					return self::finish( $job, $job['error'] );
+				}
+				$job['not_before'] = time() + MINUTE_IN_SECONDS * pow( 2, $job['retries'] - 1 );
+				return false;
+			}
 
 			foreach ( $rows as $row ) {
 				$result = FPW_FCM::send( $row->token, $job );
