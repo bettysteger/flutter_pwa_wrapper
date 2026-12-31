@@ -172,11 +172,12 @@ class FPW_FCM {
 
 		$code = (int) wp_remote_retrieve_response_code( $response );
 		$body = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( 429 === $code || $code >= 500 ) {
-			// Google is busy or down: the key itself may be fine.
-			return new WP_Error( 'fpw_auth_unavailable', 'HTTP ' . $code, array( 'retry_after' => self::retry_after( $response ) ) );
+		$has_token = is_array( $body ) && ! empty( $body['access_token'] ) && is_string( $body['access_token'] );
+		if ( 408 === $code || 429 === $code || $code >= 500 || ( 200 === $code && ! $has_token ) ) {
+			// Google is busy, down or gave an unusable answer: the key itself may be fine.
+			return new WP_Error( 'fpw_auth_unavailable', 200 === $code ? 'HTTP 200 without an access token' : 'HTTP ' . $code, array( 'retry_after' => self::retry_after( $response ) ) );
 		}
-		if ( 200 !== $code || empty( $body['access_token'] ) ) {
+		if ( 200 !== $code ) {
 			$reason = is_array( $body ) && ! empty( $body['error_description'] ) ? $body['error_description'] : 'HTTP ' . $code;
 			/* translators: %s: reason given by Google */
 			return new WP_Error( 'fpw_auth_failed', sprintf( __( 'Google did not accept the service account key: %s', 'flutter-pwa-wrapper' ), $reason ) );
