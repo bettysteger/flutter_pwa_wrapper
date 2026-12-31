@@ -57,6 +57,7 @@ function fpw_send_push( $title, $body = '', $url = '', $user_id = null ) {
 }
 
 register_activation_hook( __FILE__, array( 'FPW_Tokens', 'install' ) );
+register_activation_hook( __FILE__, array( 'FPW_Sender', 'activate' ) );
 register_deactivation_hook( __FILE__, array( 'FPW_Sender', 'deactivate' ) );
 
 FPW_Tokens::init();

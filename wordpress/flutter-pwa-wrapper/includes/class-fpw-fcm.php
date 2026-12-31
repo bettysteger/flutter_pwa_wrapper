@@ -80,8 +80,21 @@ class FPW_FCM {
 		if ( is_wp_error( $data ) ) {
 			return $data;
 		}
-		self::delete_credentials();
-		add_option( self::OPTION, $data, '', 'no' );
+
+		$old = get_option( self::OPTION );
+		if ( false === $old ) {
+			add_option( self::OPTION, $data, '', 'no' );
+		} else {
+			update_option( self::OPTION, $data, false );
+		}
+
+		// The old key stays in place when the new one could not be written.
+		if ( get_option( self::OPTION ) !== $data ) {
+			return new WP_Error( 'fpw_not_saved', __( 'The key could not be saved to the database.', 'flutter-pwa-wrapper' ) );
+		}
+		if ( is_array( $old ) && ! empty( $old['client_email'] ) ) {
+			delete_transient( self::token_cache_key( $old['client_email'] ) );
+		}
 		return true;
 	}
 
@@ -157,9 +170,14 @@ class FPW_FCM {
 			return $response;
 		}
 
+		$code = (int) wp_remote_retrieve_response_code( $response );
 		$body = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( 200 !== wp_remote_retrieve_response_code( $response ) || empty( $body['access_token'] ) ) {
-			$reason = is_array( $body ) && ! empty( $body['error_description'] ) ? $body['error_description'] : 'HTTP ' . wp_remote_retrieve_response_code( $response );
+		if ( 429 === $code || $code >= 500 ) {
+			// Google is busy or down: the key itself may be fine.
+			return new WP_Error( 'fpw_auth_unavailable', 'HTTP ' . $code, array( 'retry_after' => self::retry_after( $response ) ) );
+		}
+		if ( 200 !== $code || empty( $body['access_token'] ) ) {
+			$reason = is_array( $body ) && ! empty( $body['error_description'] ) ? $body['error_description'] : 'HTTP ' . $code;
 			/* translators: %s: reason given by Google */
 			return new WP_Error( 'fpw_auth_failed', sprintf( __( 'Google did not accept the service account key: %s', 'flutter-pwa-wrapper' ), $reason ) );
 		}
@@ -198,9 +216,10 @@ class FPW_FCM {
 	/**
 	 * Sends one push notification to one device.
 	 *
-	 * @return array{status:string,error:string} Status is one of:
+	 * @return array{status:string,error:string,retry_after:int} Status is one of:
 	 *         ok, unregistered (the token is dead), failed (this device only),
-	 *         retry (try again later), fatal (nothing can be sent until the setup is fixed).
+	 *         retry (try again later, not before retry_after seconds if that is set),
+	 *         fatal (nothing can be sent until the setup is fixed).
 	 */
 	public static function send( $device_token, array $push ) {
 		$credentials = self::get_credentials();
@@ -211,7 +230,8 @@ class FPW_FCM {
 		$access_token = self::get_access_token( $credentials );
 		if ( is_wp_error( $access_token ) ) {
 			$status = 'fpw_auth_failed' === $access_token->get_error_code() || 'fpw_sign_failed' === $access_token->get_error_code() ? 'fatal' : 'retry';
-			return self::result( $status, $access_token->get_error_message() );
+			$data   = $access_token->get_error_data();
+			return self::result( $status, $access_token->get_error_message(), is_array( $data ) && isset( $data['retry_after'] ) ? $data['retry_after'] : 0 );
 		}
 
 		$response = wp_remote_post(
@@ -250,11 +270,16 @@ class FPW_FCM {
 			return self::result( 'unregistered', $text );
 		}
 		if ( 429 === $code || $code >= 500 ) {
-			return self::result( 'retry', $text );
+			return self::result( 'retry', $text, self::retry_after( $response ) );
+		}
+		// Apple or web push credentials are wrong in Firebase: other platforms still work.
+		if ( 'THIRD_PARTY_AUTH_ERROR' === $error_code ) {
+			return self::result( 'failed', $text );
 		}
 		if ( 401 === $code ) {
+			// The access token was rejected: the next attempt fetches a new one.
 			delete_transient( self::token_cache_key( $credentials['client_email'] ) );
-			return self::result( 'fatal', $text );
+			return self::result( 'retry', $text );
 		}
 		// A token of another Firebase project fails with 403 too, but only for that device.
 		if ( 403 === $code && 'SENDER_ID_MISMATCH' !== $error_code ) {
@@ -263,10 +288,29 @@ class FPW_FCM {
 		return self::result( 'failed', $text );
 	}
 
-	private static function result( $status, $error = '' ) {
+	/**
+	 * Seconds the server asked to wait, from its Retry-After header (seconds or a date).
+	 */
+	private static function retry_after( $response ) {
+		$value = wp_remote_retrieve_header( $response, 'retry-after' );
+		if ( is_array( $value ) ) {
+			$value = reset( $value );
+		}
+		if ( ! is_string( $value ) || '' === $value ) {
+			return 0;
+		}
+		if ( ctype_digit( $value ) ) {
+			return (int) $value;
+		}
+		$time = strtotime( $value );
+		return false === $time ? 0 : max( 0, $time - time() );
+	}
+
+	private static function result( $status, $error = '', $retry_after = 0 ) {
 		return array(
-			'status' => $status,
-			'error'  => $error,
+			'status'      => $status,
+			'error'       => $error,
+			'retry_after' => (int) $retry_after,
 		);
 	}
 }

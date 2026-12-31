@@ -87,6 +87,9 @@ class _MyHomePageState extends State<MyHomePage> {
               }
             };
           """);
+          // keeps the page's stored token current: after a token refresh,
+          // and when another user logs in on the website
+          PushNotificationsManager.getInstance().syncTokenToPage();
         },
         onNavigationRequest: (NavigationRequest request) {
           // debugPrint('onNavigationRequest ${request.url} ${request.isMainFrame}');

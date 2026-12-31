@@ -258,12 +258,15 @@ class FPW_Admin {
 				<li>
 					<?php
 					printf(
-						/* translators: 1: link to Firebase, 2: command */
-						esc_html__( 'Create a project in the %1$s and connect the app to it by running %2$s in the template folder. This replaces the template\'s Firebase files with yours.', 'flutter-pwa-wrapper' ),
+						/* translators: 1: link to the Firebase console, 2: link to the Firebase CLI */
+						esc_html__( 'Create a project in the %1$s and install the %2$s. Then run these commands in the template folder. The last one replaces the template\'s Firebase files with yours.', 'flutter-pwa-wrapper' ),
 						'<a href="https://console.firebase.google.com/" target="_blank" rel="noopener">Firebase console</a>',
-						'<code>flutterfire configure</code>'
+						'<a href="https://firebase.google.com/docs/cli" target="_blank" rel="noopener">Firebase CLI</a>'
 					);
 					?>
+					<pre style="background:#fff;border:1px solid #c3c4c7;padding:12px;overflow:auto;max-width:720px;"><code>firebase login
+dart pub global activate flutterfire_cli
+flutterfire configure</code></pre>
 				</li>
 				<li>
 					<?php

@@ -2,7 +2,9 @@
  * Talks to the Flutter PWA Wrapper app.
  *
  * The app calls `setPushToken(token)` after the page asked for it through
- * `flutterChannel`, and again whenever Firebase replaces the token.
+ * `flutterChannel`. Once notifications are allowed it also calls it after
+ * every page load and whenever Firebase replaces the token, which keeps the
+ * stored token and its user up to date without asking for permission again.
  */
 (function () {
   'use strict';
@@ -12,6 +14,7 @@
 
   var STORAGE_KEY = 'fpw_registered';
   var ONE_DAY = 24 * 60 * 60 * 1000;
+  var sending = {};
   var themeHandler = typeof window.setPushToken === 'function' ? window.setPushToken : null;
 
   function alreadyRegistered(id) {
@@ -37,7 +40,8 @@
 
     // The same device is saved again when another user logs in on it.
     var id = cfg.userId + ':' + token;
-    if (alreadyRegistered(id)) { return; }
+    if (alreadyRegistered(id) || sending[id]) { return; }
+    sending[id] = true;
 
     var headers = { 'Content-Type': 'application/json' };
     if (cfg.nonce) { headers['X-WP-Nonce'] = cfg.nonce; }
@@ -49,7 +53,9 @@
       body: JSON.stringify({ token: token })
     }).then(function (response) {
       if (response.ok) { remember(id); }
-    }).catch(function () { /* tried again on the next page load */ });
+    }).catch(function () { /* tried again on the next page load */ }).then(function () {
+      delete sending[id];
+    });
   }
 
   function inApp() {

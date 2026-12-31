@@ -9,12 +9,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class FPW_Sender {
 
-	const QUEUE_OPTION  = 'fpw_queue';
+	const JOB_PREFIX    = 'fpw_job_';
 	const RESULT_OPTION = 'fpw_last_result';
 	const CRON_HOOK     = 'fpw_process_queue';
-	const LOCK          = 'fpw_queue_lock';
+	const LOCK          = 'fpw_queue';
 	const BATCH         = 50;
 	const MAX_RETRIES   = 5;
+	const MAX_GIVEN_UP  = 3;
 
 	public static function init() {
 		add_action( self::CRON_HOOK, array( __CLASS__, 'process_queue' ) );
@@ -36,8 +37,10 @@ class FPW_Sender {
 			'sent'    => 0,
 			'failed'  => 0,
 			'removed' => 0,
-			'retries' => 0,
-			'error'   => '',
+			'retries'    => 0,
+			'given_up'   => 0,
+			'not_before' => 0,
+			'error'      => '',
 			'aborted' => false,
 		);
 	}
@@ -88,70 +91,111 @@ class FPW_Sender {
 		self::enqueue( self::new_job( $push['title'], isset( $push['body'] ) ? $push['body'] : '', isset( $push['url'] ) ? $push['url'] : '' ) );
 	}
 
-	private static function read_queue() {
-		// Another request may have changed the queue since this one last read it.
-		wp_cache_delete( self::QUEUE_OPTION, 'options' );
-		$queue = get_option( self::QUEUE_OPTION, array() );
-		return is_array( $queue ) ? array_values( $queue ) : array();
+	/* -----------------------------------------------------------------
+	 * Queue: one option per job, so that requests which add jobs and the
+	 * cron run which works on them never overwrite each other.
+	 * --------------------------------------------------------------- */
+
+	/**
+	 * @return array<string,array> Queued jobs by option name, oldest first.
+	 */
+	private static function jobs() {
+		global $wpdb;
+
+		$names = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id ASC",
+				$wpdb->esc_like( self::JOB_PREFIX ) . '%'
+			)
+		);
+
+		$jobs = array();
+		foreach ( $names as $name ) {
+			$job = get_option( $name );
+			if ( is_array( $job ) && isset( $job['id'] ) ) {
+				$jobs[ $name ] = $job;
+			}
+		}
+		return $jobs;
 	}
 
-	private static function write_queue( array $queue ) {
-		if ( false === get_option( self::QUEUE_OPTION ) ) {
-			add_option( self::QUEUE_OPTION, $queue, '', 'no' );
+	private static function save_job( array $job ) {
+		$name = self::JOB_PREFIX . $job['id'];
+		if ( false === get_option( $name ) ) {
+			add_option( $name, $job, '', 'no' );
 		} else {
-			update_option( self::QUEUE_OPTION, $queue );
+			update_option( $name, $job, false );
 		}
 	}
 
 	public static function enqueue( array $job ) {
-		$queue   = self::read_queue();
-		$queue[] = $job;
-		self::write_queue( $queue );
-		self::schedule( 0 );
+		self::save_job( $job );
+		self::schedule( max( 0, (int) $job['not_before'] - time() ) );
+	}
+
+	public static function pending_jobs() {
+		return count( self::jobs() );
+	}
+
+	public static function activate() {
+		// Jobs that were waiting when the plugin was deactivated.
+		self::schedule_next();
 	}
 
 	private static function schedule( $delay ) {
-		if ( ! wp_next_scheduled( self::CRON_HOOK ) ) {
-			wp_schedule_single_event( time() + $delay, self::CRON_HOOK );
+		$when = time() + $delay;
+		$next = wp_next_scheduled( self::CRON_HOOK );
+		if ( $next && $next <= $when ) {
+			return;
 		}
+		if ( $next ) {
+			wp_clear_scheduled_hook( self::CRON_HOOK );
+		}
+		wp_schedule_single_event( $when, self::CRON_HOOK );
+	}
+
+	private static function schedule_next() {
+		$jobs = self::jobs();
+		if ( $jobs ) {
+			$earliest = min( wp_list_pluck( $jobs, 'not_before' ) );
+			self::schedule( max( 0, (int) $earliest - time() ) );
+		}
+	}
+
+	/**
+	 * Only one request may send at a time, or devices would get notifications twice.
+	 */
+	private static function lock() {
+		if ( ! class_exists( 'WP_Upgrader' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+		}
+		return WP_Upgrader::create_lock( self::LOCK, 5 * MINUTE_IN_SECONDS );
 	}
 
 	/**
 	 * Sends for about 20 seconds, then hands the rest to the next cron run.
 	 */
 	public static function process_queue() {
-		if ( get_transient( self::LOCK ) ) {
+		if ( ! self::lock() ) {
 			self::schedule( MINUTE_IN_SECONDS );
 			return;
 		}
-		set_transient( self::LOCK, 1, 2 * MINUTE_IN_SECONDS );
 
-		$queue = self::read_queue();
-		$delay = 0;
-		if ( $queue ) {
-			$job      = $queue[0];
-			$finished = self::run( $job, microtime( true ) + 20 );
-			$delay    = $job['retries'] > 0 ? MINUTE_IN_SECONDS : 0;
-
-			// Write back only this job: others may have been queued in the meantime.
-			$queue = self::read_queue();
-			foreach ( $queue as $index => $queued ) {
-				if ( $queued['id'] === $job['id'] ) {
-					if ( $finished ) {
-						unset( $queue[ $index ] );
-					} else {
-						$queue[ $index ] = $job;
-					}
-				}
+		foreach ( self::jobs() as $name => $job ) {
+			// A job that was told to wait must not hold up the ones behind it.
+			if ( (int) $job['not_before'] > time() ) {
+				continue;
 			}
-			$queue = array_values( $queue );
-			self::write_queue( $queue );
+			if ( self::run( $job, microtime( true ) + 20 ) ) {
+				delete_option( $name );
+			} else {
+				self::save_job( $job );
+			}
+			break;
 		}
 
-		delete_transient( self::LOCK );
-		if ( $queue ) {
-			self::schedule( $delay );
-		}
+		WP_Upgrader::release_lock( self::LOCK );
+		self::schedule_next();
 	}
 
 	/**
@@ -159,7 +203,8 @@ class FPW_Sender {
 	 *
 	 * @param array $job      Job from new_job(), updated in place.
 	 * @param float $deadline Timestamp from microtime( true ).
-	 * @return bool True when the job is finished.
+	 * @return bool True when the job is finished. When it is not, `not_before`
+	 *              says when to continue.
 	 */
 	public static function run( array &$job, $deadline ) {
 		do {
@@ -174,10 +219,28 @@ class FPW_Sender {
 				if ( 'retry' === $result['status'] ) {
 					$job['error'] = $result['error'];
 					$job['retries']++;
-					return $job['retries'] > self::MAX_RETRIES ? self::finish( $job, $result['error'] ) : false;
+
+					if ( $job['retries'] <= self::MAX_RETRIES ) {
+						// Wait 1, 2, 4, 8, 16 minutes, or longer if the server says so.
+						$backoff           = MINUTE_IN_SECONDS * pow( 2, $job['retries'] - 1 );
+						$job['not_before'] = time() + min( DAY_IN_SECONDS, max( $backoff, $result['retry_after'] ) );
+						return false;
+					}
+
+					// Give up on this device. If the devices before it gave up too,
+					// the problem is not the device, so stop.
+					$job['given_up']++;
+					if ( $job['given_up'] >= self::MAX_GIVEN_UP ) {
+						return self::finish( $job, $result['error'] );
+					}
+					$job['failed']++;
+				} else {
+					$job['given_up'] = 0;
 				}
 
-				if ( 'ok' === $result['status'] ) {
+				if ( 'retry' === $result['status'] ) {
+					// Counted as failed above.
+				} elseif ( 'ok' === $result['status'] ) {
 					$job['sent']++;
 				} elseif ( 'unregistered' === $result['status'] ) {
 					FPW_Tokens::delete( $row->id );
@@ -187,8 +250,9 @@ class FPW_Sender {
 					$job['error'] = $result['error'];
 				}
 
-				$job['last_id'] = (int) $row->id;
-				$job['retries'] = 0;
+				$job['last_id']    = (int) $row->id;
+				$job['retries']    = 0;
+				$job['not_before'] = 0;
 
 				if ( microtime( true ) >= $deadline ) {
 					return false;
@@ -218,9 +282,5 @@ class FPW_Sender {
 			false
 		);
 		return true;
-	}
-
-	public static function pending_jobs() {
-		return count( self::read_queue() );
 	}
 }

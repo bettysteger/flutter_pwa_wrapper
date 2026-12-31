@@ -31,7 +31,7 @@ class PushNotificationsManager {
       FirebaseMessaging.onMessageOpenedApp.listen(_handleMessage);
       FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
       // FCM can replace the device token at any time, so hand the new one to the page
-      _firebaseMessaging.onTokenRefresh.listen(sendTokenToPage);
+      _firebaseMessaging.onTokenRefresh.listen((_) => syncTokenToPage());
     }
     // _firebaseMessaging.getInitialMessage().then(_handleMessage);
 
@@ -86,6 +86,17 @@ class PushNotificationsManager {
     final uri = Uri.tryParse(url);
     if (uri == null || !uri.hasScheme) { return; }
     _webviewController.loadRequest(uri);
+  }
+
+  /// Hands the current token to the page without asking for permission.
+  /// Does nothing until the user has allowed notifications.
+  Future<void> syncTokenToPage() async {
+    final settings = await _firebaseMessaging.getNotificationSettings();
+    if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+        settings.authorizationStatus != AuthorizationStatus.provisional) {
+      return;
+    }
+    sendTokenToPage(await getToken());
   }
 
   /// Calls `setPushToken(token)` in the page, if the page defines it

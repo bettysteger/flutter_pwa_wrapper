@@ -47,11 +47,11 @@ add_filter( 'fpw_post_push', function ( $push, $post ) {
 }, 10, 2 );
 ```
 
-Notifications are sent in the background by WP-Cron, about 20 seconds of sending per run. Tokens that Firebase reports as unregistered are deleted.
+Notifications are sent in the background by WP-Cron, about 20 seconds of sending per run. When Firebase is busy the plugin waits (1 to 16 minutes, or as long as Firebase asks) and continues where it stopped. Tokens that Firebase reports as unregistered are deleted.
 
 ## Good to know
 
-- A device belongs to whoever used it last. After logging out in the app it counts as anonymous and only gets notifications that go to all devices.
+- A device belongs to whoever used it last. The app hands over its token on every page load once notifications are allowed, so after logging out it counts as anonymous and only gets notifications that go to all devices.
 - Tapping a notification opens its URL in the app while the app is running or in the background. If the app was closed completely, it opens the start page.
 - `POST /wp-json/fpw/v1/token` is public, because visitors who are not logged in register too. It is limited to 30 requests per hour per IP address (filter `fpw_token_rate_limit`).
 - Deleting the plugin in WordPress removes its table and options.

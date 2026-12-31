@@ -86,7 +86,10 @@ class FPW_Tokens {
 		}
 
 		// The device belongs to whoever used it last: 0 when nobody is logged in.
-		self::upsert( $token, get_current_user_id() );
+		if ( ! self::upsert( $token, get_current_user_id() ) ) {
+			// The page script only remembers successful registrations, so it tries again.
+			return new WP_Error( 'fpw_not_saved', __( 'The push token could not be saved.', 'flutter-pwa-wrapper' ), array( 'status' => 500 ) );
+		}
 
 		return rest_ensure_response( array( 'registered' => true ) );
 	}
@@ -101,15 +104,27 @@ class FPW_Tokens {
 			return true;
 		}
 
-		$key   = 'fpw_rl_' . md5( $ip );
-		$count = (int) get_transient( $key );
-		if ( $count >= $limit ) {
+		$key    = 'fpw_rl_' . md5( $ip );
+		$now    = time();
+		$window = get_transient( $key );
+		if ( ! is_array( $window ) || ! isset( $window['start'], $window['count'] ) || $window['start'] + HOUR_IN_SECONDS <= $now ) {
+			$window = array(
+				'start' => $now,
+				'count' => 0,
+			);
+		}
+		if ( $window['count'] >= $limit ) {
 			return false;
 		}
-		set_transient( $key, $count + 1, HOUR_IN_SECONDS );
+		$window['count']++;
+		// The window ends one hour after its first request, however many follow.
+		set_transient( $key, $window, $window['start'] + HOUR_IN_SECONDS - $now );
 		return true;
 	}
 
+	/**
+	 * @return bool False when the token could not be stored.
+	 */
 	public static function upsert( $token, $user_id ) {
 		global $wpdb;
 
@@ -118,30 +133,38 @@ class FPW_Tokens {
 		$now   = current_time( 'mysql', true );
 		$id    = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table WHERE token_hash = %s", $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
-		if ( $id ) {
-			$wpdb->update(
+		if ( ! $id ) {
+			$inserted = $wpdb->insert(
 				$table,
 				array(
+					'token_hash' => $hash,
+					'token'      => $token,
 					'user_id'    => (int) $user_id,
+					'created_at' => $now,
 					'updated_at' => $now,
 				),
-				array( 'id' => (int) $id ),
-				array( '%d', '%s' ),
-				array( '%d' )
+				array( '%s', '%s', '%d', '%s', '%s' )
 			);
-			return;
+			if ( false !== $inserted ) {
+				return true;
+			}
+			// Another request may have stored the same token in the meantime.
+			$id = $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table WHERE token_hash = %s", $hash ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			if ( ! $id ) {
+				return false;
+			}
 		}
 
-		$wpdb->insert(
+		// update() returns 0 when nothing changed, which is fine.
+		return false !== $wpdb->update(
 			$table,
 			array(
-				'token_hash' => $hash,
-				'token'      => $token,
 				'user_id'    => (int) $user_id,
-				'created_at' => $now,
 				'updated_at' => $now,
 			),
-			array( '%s', '%s', '%d', '%s', '%s' )
+			array( 'id' => (int) $id ),
+			array( '%d', '%s' ),
+			array( '%d' )
 		);
 	}
 
