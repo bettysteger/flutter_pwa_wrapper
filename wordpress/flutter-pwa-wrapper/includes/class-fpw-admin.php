@@ -137,11 +137,12 @@ class FPW_Admin {
 		}
 
 		// Send right away so that errors show up here; a long list continues in the background.
-		$job      = FPW_Sender::new_job( $title, $body, $url, $user_id );
-		$finished = FPW_Sender::run( $job, microtime( true ) + 10 );
-		if ( ! $finished ) {
-			FPW_Sender::enqueue( $job );
+		// The job is stored first, so nothing is lost or sent twice if this request is cut off.
+		$job = FPW_Sender::send_now( FPW_Sender::new_job( $title, $body, $url, $user_id ), 10 );
+		if ( null === $job ) {
+			self::redirect( 'error', __( 'The notification could not be saved to the database.', 'flutter-pwa-wrapper' ) );
 		}
+		$finished = $job['finished'];
 
 		$summary = self::summary( $job );
 		if ( ! $finished ) {

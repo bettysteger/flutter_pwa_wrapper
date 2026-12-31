@@ -87,8 +87,10 @@ class FPW_Sender {
 			return;
 		}
 
-		update_post_meta( $post->ID, '_fpw_sent', time() );
-		self::enqueue( self::new_job( $push['title'], isset( $push['body'] ) ? $push['body'] : '', isset( $push['url'] ) ? $push['url'] : '' ) );
+		// Mark the post only once the job is stored, so a failed write is tried again.
+		if ( self::enqueue( self::new_job( $push['title'], isset( $push['body'] ) ? $push['body'] : '', isset( $push['url'] ) ? $push['url'] : '' ) ) ) {
+			update_post_meta( $post->ID, '_fpw_sent', time() );
+		}
 	}
 
 	/* -----------------------------------------------------------------
@@ -119,18 +121,50 @@ class FPW_Sender {
 		return $jobs;
 	}
 
+	/**
+	 * @return bool False when the job could not be stored.
+	 */
 	private static function save_job( array $job ) {
 		$name = self::JOB_PREFIX . $job['id'];
 		if ( false === get_option( $name ) ) {
-			add_option( $name, $job, '', 'no' );
-		} else {
-			update_option( $name, $job, false );
+			return add_option( $name, $job, '', 'no' );
 		}
+		update_option( $name, $job, false );
+		return get_option( $name ) === $job;
 	}
 
+	/**
+	 * @return bool False when the job could not be stored.
+	 */
 	public static function enqueue( array $job ) {
-		self::save_job( $job );
+		if ( ! self::save_job( $job ) ) {
+			return false;
+		}
 		self::schedule( max( 0, (int) $job['not_before'] - time() ) );
+		return true;
+	}
+
+	/**
+	 * Stores a job and starts sending it in this request.
+	 *
+	 * @param array $job     Job from new_job().
+	 * @param int   $seconds How long to send before the rest is left to WP-Cron.
+	 * @return array|null The job as far as it got, with `finished` set. Null when it could not be stored.
+	 */
+	public static function send_now( array $job, $seconds ) {
+		if ( ! self::enqueue( $job ) ) {
+			return null;
+		}
+		self::process_queue( $job['id'], $seconds );
+
+		$stored = get_option( self::JOB_PREFIX . $job['id'] );
+		if ( is_array( $stored ) ) {
+			$stored['finished'] = false;
+			return $stored;
+		}
+		$job             = array_merge( $job, (array) get_option( self::RESULT_OPTION, array() ) );
+		$job['finished'] = true;
+		return $job;
 	}
 
 	public static function pending_jobs() {
@@ -154,11 +188,16 @@ class FPW_Sender {
 		wp_schedule_single_event( $when, self::CRON_HOOK );
 	}
 
+	/**
+	 * Sets the one cron event to the moment the next job may run.
+	 */
 	private static function schedule_next() {
+		wp_clear_scheduled_hook( self::CRON_HOOK );
+
 		$jobs = self::jobs();
 		if ( $jobs ) {
 			$earliest = min( wp_list_pluck( $jobs, 'not_before' ) );
-			self::schedule( max( 0, (int) $earliest - time() ) );
+			wp_schedule_single_event( max( time(), (int) $earliest ), self::CRON_HOOK );
 		}
 	}
 
@@ -174,19 +213,25 @@ class FPW_Sender {
 
 	/**
 	 * Sends for about 20 seconds, then hands the rest to the next cron run.
+	 *
+	 * @param string|null $only_id Work on this job only.
+	 * @param int         $seconds How long to send.
 	 */
-	public static function process_queue() {
+	public static function process_queue( $only_id = null, $seconds = 20 ) {
+		// WP-Cron has already removed the event that started this run. Book the next
+		// one now, so the queue is picked up again if this request dies while sending.
+		self::schedule( MINUTE_IN_SECONDS );
+
 		if ( ! self::lock() ) {
-			self::schedule( MINUTE_IN_SECONDS );
 			return;
 		}
 
 		foreach ( self::jobs() as $name => $job ) {
 			// A job that was told to wait must not hold up the ones behind it.
-			if ( (int) $job['not_before'] > time() ) {
+			if ( (int) $job['not_before'] > time() || ( $only_id && $only_id !== $job['id'] ) ) {
 				continue;
 			}
-			if ( self::run( $job, microtime( true ) + 20 ) ) {
+			if ( self::run( $job, microtime( true ) + $seconds ) ) {
 				delete_option( $name );
 			} else {
 				self::save_job( $job );
@@ -207,6 +252,8 @@ class FPW_Sender {
 	 *              says when to continue.
 	 */
 	public static function run( array &$job, $deadline ) {
+		$handled = 0;
+
 		do {
 			$rows = FPW_Tokens::get_batch( $job['last_id'], self::BATCH, $job['user_id'] );
 
@@ -253,6 +300,12 @@ class FPW_Sender {
 				$job['last_id']    = (int) $row->id;
 				$job['retries']    = 0;
 				$job['not_before'] = 0;
+
+				// Keep the stored job close to the truth, so that an interrupted
+				// request repeats only a few devices.
+				if ( 0 === ( ++$handled % 10 ) ) {
+					self::save_job( $job );
+				}
 
 				if ( microtime( true ) >= $deadline ) {
 					return false;

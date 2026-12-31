@@ -42,6 +42,9 @@
     var id = cfg.userId + ':' + token;
     if (alreadyRegistered(id) || sending[id]) { return; }
     sending[id] = true;
+    // Forget the last registration first: if the answer to this one gets lost,
+    // the old entry must not hide a later change back to that user.
+    try { window.localStorage.removeItem(STORAGE_KEY); } catch (e) { /* private mode */ }
 
     var headers = { 'Content-Type': 'application/json' };
     if (cfg.nonce) { headers['X-WP-Nonce'] = cfg.nonce; }

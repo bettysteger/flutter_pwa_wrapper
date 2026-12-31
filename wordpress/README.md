@@ -53,5 +53,5 @@ Notifications are sent in the background by WP-Cron, about 20 seconds of sending
 
 - A device belongs to whoever used it last. The app hands over its token on every page load once notifications are allowed, so after logging out it counts as anonymous and only gets notifications that go to all devices.
 - Tapping a notification opens its URL in the app while the app is running or in the background. If the app was closed completely, it opens the start page.
-- `POST /wp-json/fpw/v1/token` is public, because visitors who are not logged in register too. It is limited to 30 requests per hour per IP address (filter `fpw_token_rate_limit`).
+- `POST /wp-json/fpw/v1/token` is public, because visitors who are not logged in register too. New devices are limited to 30 per hour per IP address (filter `fpw_token_rate_limit`).
 - Deleting the plugin in WordPress removes its table and options.

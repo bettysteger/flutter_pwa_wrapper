@@ -81,7 +81,9 @@ class FPW_Tokens {
 		if ( ! self::is_valid_token( $token ) ) {
 			return new WP_Error( 'fpw_invalid_token', __( 'Invalid push token.', 'flutter-pwa-wrapper' ), array( 'status' => 400 ) );
 		}
-		if ( ! self::within_rate_limit() ) {
+		// Only new devices count towards the limit: a known device must always be
+		// able to change its user, for example to drop it after a logout.
+		if ( ! self::exists( $token ) && ! self::within_rate_limit() ) {
 			return new WP_Error( 'fpw_rate_limited', __( 'Too many requests.', 'flutter-pwa-wrapper' ), array( 'status' => 429 ) );
 		}
 
@@ -95,7 +97,8 @@ class FPW_Tokens {
 	}
 
 	/**
-	 * The endpoint is public, so cap how many registrations one address can make.
+	 * The endpoint is public, so cap how many new devices one address can register.
+	 * The count is not locked: requests at the same moment can exceed it slightly.
 	 */
 	private static function within_rate_limit() {
 		$limit = (int) apply_filters( 'fpw_token_rate_limit', 30 );
@@ -120,6 +123,12 @@ class FPW_Tokens {
 		// The window ends one hour after its first request, however many follow.
 		set_transient( $key, $window, $window['start'] + HOUR_IN_SECONDS - $now );
 		return true;
+	}
+
+	public static function exists( $token ) {
+		global $wpdb;
+		$table = self::table();
+		return (bool) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table WHERE token_hash = %s", hash( 'sha256', $token ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 	}
 
 	/**

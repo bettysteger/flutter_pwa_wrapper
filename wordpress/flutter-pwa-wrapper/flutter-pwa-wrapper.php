@@ -51,9 +51,10 @@ function fpw_get_settings() {
  * @param string   $body    Notification text.
  * @param string   $url     URL the app opens when the notification is tapped.
  * @param int|null $user_id Only send to the devices of this user. Null sends to every device.
+ * @return bool False when the notification could not be queued.
  */
 function fpw_send_push( $title, $body = '', $url = '', $user_id = null ) {
-	FPW_Sender::enqueue( FPW_Sender::new_job( $title, $body, $url, $user_id ) );
+	return FPW_Sender::enqueue( FPW_Sender::new_job( $title, $body, $url, $user_id ) );
 }
 
 register_activation_hook( __FILE__, array( 'FPW_Tokens', 'install' ) );
