@@ -137,7 +137,8 @@ class FPW_Admin {
 		}
 
 		// Send right away so that errors show up here; a long list continues in the background.
-		// The job is stored first, so nothing is lost or sent twice if this request is cut off.
+		// The job is stored first and its position after every device: if this request is cut off,
+		// no device is skipped, and at most the one being sent to gets the notification again.
 		$job = FPW_Sender::send_now( FPW_Sender::new_job( $title, $body, $url, $user_id ), 10 );
 		if ( null === $job ) {
 			self::redirect( 'error', __( 'The notification could not be saved to the database.', 'flutter-pwa-wrapper' ) );

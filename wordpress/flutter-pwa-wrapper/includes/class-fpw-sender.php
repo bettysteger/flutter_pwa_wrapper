@@ -256,7 +256,6 @@ class FPW_Sender {
 	 *              says when to continue.
 	 */
 	public static function run( array &$job, $deadline ) {
-		$handled = 0;
 
 		do {
 			$rows = FPW_Tokens::get_batch( $job['last_id'], self::BATCH, $job['user_id'] );
@@ -316,11 +315,9 @@ class FPW_Sender {
 				$job['retries']    = 0;
 				$job['not_before'] = 0;
 
-				// Keep the stored job close to the truth, so that an interrupted
-				// request repeats only a few devices.
-				if ( 0 === ( ++$handled % 10 ) ) {
-					self::save_job( $job );
-				}
+				// Store the position after every device, so that an interrupted request
+				// can repeat at most the one device it was sending to.
+				self::save_job( $job );
 
 				if ( microtime( true ) >= $deadline ) {
 					return false;
