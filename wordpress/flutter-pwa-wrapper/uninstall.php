@@ -11,9 +11,15 @@ global $wpdb;
 
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}fpw_tokens" ); // phpcs:ignore WordPress.DB
 
-$fpw_account = get_option( 'fpw_service_account' );
-if ( is_array( $fpw_account ) && ! empty( $fpw_account['client_email'] ) ) {
-	delete_transient( 'fpw_at_' . md5( $fpw_account['client_email'] ) );
+// The cached Google access token, for the key saved in the settings and for a key file named in wp-config.php.
+$fpw_accounts = array( get_option( 'fpw_service_account' ) );
+if ( defined( 'FPW_SERVICE_ACCOUNT_FILE' ) && FPW_SERVICE_ACCOUNT_FILE && is_readable( FPW_SERVICE_ACCOUNT_FILE ) ) {
+	$fpw_accounts[] = json_decode( (string) file_get_contents( FPW_SERVICE_ACCOUNT_FILE ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+}
+foreach ( $fpw_accounts as $fpw_account ) {
+	if ( is_array( $fpw_account ) && ! empty( $fpw_account['client_email'] ) && is_string( $fpw_account['client_email'] ) ) {
+		delete_transient( 'fpw_at_' . md5( $fpw_account['client_email'] ) );
+	}
 }
 
 foreach ( array( 'fpw_settings', 'fpw_service_account', 'fpw_last_result', 'fpw_db_version', 'fpw_queue.lock' ) as $fpw_option ) {
