@@ -317,8 +317,13 @@ class FPW_Sender {
 				$job['not_before'] = 0;
 
 				// Store the position after every device, so that an interrupted request
-				// can repeat at most the one device it was sending to.
-				self::save_job( $job );
+				// can repeat at most the one device it was sending to. If it cannot be
+				// stored, stop here rather than send on from a position that is not saved.
+				if ( ! self::save_job( $job ) ) {
+					$job['error']      = __( 'The progress could not be saved to the database.', 'flutter-pwa-wrapper' );
+					$job['not_before'] = time() + MINUTE_IN_SECONDS;
+					return false;
+				}
 
 				if ( microtime( true ) >= $deadline ) {
 					return false;
