@@ -281,10 +281,11 @@ class FPW_Sender {
 					$job['error'] = $result['error'];
 					$job['retries']++;
 
-					if ( $job['retries'] <= self::MAX_RETRIES ) {
-						// Wait 1, 2, 4, 8, 16 minutes, or longer if the server says so.
+					// Wait 1, 2, 4, 8, 16 minutes, or as long as the server asks. If it asks for more
+					// than a day, the notification would be stale by then: give up without retrying early.
+					if ( $job['retries'] <= self::MAX_RETRIES && $result['retry_after'] <= DAY_IN_SECONDS ) {
 						$backoff           = MINUTE_IN_SECONDS * pow( 2, $job['retries'] - 1 );
-						$job['not_before'] = time() + min( DAY_IN_SECONDS, max( $backoff, $result['retry_after'] ) );
+						$job['not_before'] = time() + max( $backoff, $result['retry_after'] );
 						return false;
 					}
 
