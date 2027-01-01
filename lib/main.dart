@@ -62,9 +62,7 @@ class _MyHomePageState extends State<MyHomePage> {
         if(SETTINGS.shouldAskForPushPermission) {
           await pnm.requestPermission();
         }
-        final pushToken = await pnm.getToken();
-        final script = "setPushToken(\"$pushToken\")";
-        webviewController.runJavaScript(script);
+        pnm.sendTokenToPage(await pnm.getToken());
       }
     }
 
@@ -89,6 +87,9 @@ class _MyHomePageState extends State<MyHomePage> {
               }
             };
           """);
+          // keeps the page's stored token current: after a token refresh,
+          // and when another user logs in on the website
+          PushNotificationsManager.getInstance().syncTokenToPage();
         },
         onNavigationRequest: (NavigationRequest request) {
           // debugPrint('onNavigationRequest ${request.url} ${request.isMainFrame}');

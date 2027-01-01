@@ -9,17 +9,16 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 
 class PushNotificationsManager {
-  static late PushNotificationsManager _instance;
-  late FirebaseMessaging _firebaseMessaging;
+  static final PushNotificationsManager _instance = PushNotificationsManager._internal();
+  final FirebaseMessaging _firebaseMessaging = FirebaseMessaging.instance;
   FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
+  bool _listening = false;
   late WebViewController _webviewController;
 
   PushNotificationsManager._internal();
 
   static PushNotificationsManager getInstance() {
-    _instance = PushNotificationsManager._internal();
-    _instance._firebaseMessaging = FirebaseMessaging.instance;
     return _instance;
   }
 
@@ -27,8 +26,13 @@ class PushNotificationsManager {
     _webviewController = webviewController;
     if(_initialized) { return false; }
 
-    FirebaseMessaging.onMessageOpenedApp.listen(_handleMessage);
-    FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
+    if(!_listening) {
+      _listening = true;
+      FirebaseMessaging.onMessageOpenedApp.listen(_handleMessage);
+      FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
+      // FCM can replace the device token at any time, so hand the new one to the page
+      _firebaseMessaging.onTokenRefresh.listen((_) => syncTokenToPage());
+    }
     // _firebaseMessaging.getInitialMessage().then(_handleMessage);
 
     var bool = false;
@@ -73,9 +77,34 @@ class PushNotificationsManager {
   Future<void> _handleMessage(RemoteMessage message) async {
     debugPrint('handlePushNotification: ${message.data.toString()}');
 
-    if (message.data['url'] != null) {
-      return _webviewController.loadRequest(message.data['url']);
+    _openUrl(message.data['url']);
+  }
+
+  /// Loads the `url` of a push notification in the webview
+  void _openUrl(dynamic url) {
+    if (url is! String || url.isEmpty) { return; }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme) { return; }
+    _webviewController.loadRequest(uri);
+  }
+
+  /// Hands the current token to the page without asking for permission.
+  /// Does nothing until the user has allowed notifications.
+  Future<void> syncTokenToPage() async {
+    final settings = await _firebaseMessaging.getNotificationSettings();
+    if (settings.authorizationStatus != AuthorizationStatus.authorized &&
+        settings.authorizationStatus != AuthorizationStatus.provisional) {
+      return;
     }
+    sendTokenToPage(await getToken());
+  }
+
+  /// Calls `setPushToken(token)` in the page, if the page defines it
+  void sendTokenToPage(String? token) {
+    if (token == null || token.isEmpty) { return; }
+    _webviewController.runJavaScript(
+      "if (typeof setPushToken === 'function') { setPushToken(${jsonEncode(token)}); }"
+    );
   }
 
   void _handleForegroundMessage(RemoteMessage message) {
@@ -100,9 +129,10 @@ class PushNotificationsManager {
   void onSelectNotification(NotificationResponse? response) {
     String? payload = response?.payload;
     debugPrint('onSelectNotification: $payload');
-    var data = jsonDecode(payload!);
-    if(data['url'] != null) {
-      _webviewController.loadRequest(data['url']);
+    if (payload == null) { return; }
+    var data = jsonDecode(payload);
+    if (data is Map) {
+      _openUrl(data['url']);
     }
   }
 

@@ -46,6 +46,12 @@ function setPushToken(token) {
 Notification.requestPermission()
 ```
 
+Once the user has allowed notifications, the app also calls `setPushToken` after every page load and when Firebase replaces the token. Save the token again each time, so that it stays current and belongs to the user who is logged in now.
+
+
+### WordPress
+
+For WordPress sites there is a plugin in [`wordpress/`](wordpress/README.md). It adds the JavaScript above for you, stores the push tokens and sends notifications, for example for every new post.
 
 ## Development
 
